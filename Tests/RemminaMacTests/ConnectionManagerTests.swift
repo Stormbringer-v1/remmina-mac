@@ -261,4 +261,39 @@ struct ConnectionManagerTests {
             #expect(s.disconnectCalls == 1)
         }
     }
+
+    @Test("reconnectSession re-supplies the stored password before reconnecting and aborts if credential store throws")
+    func testReconnectSessionRefetchesPasswordAndAbortsOnLockedStore() throws {
+        let created = CreatedSessions()
+        let credStore = FakeCredentialStore(persists: true, displayName: "FakeStore")
+        let profile = ConnectionProfile(name: "ReconnectCred", protocolType: .vnc, host: "192.0.2.77", port: 5900)
+        credStore.secretsByProfile[profile.id] = "first-pass"
+
+        let manager = ConnectionManager(
+            sessionFactory: { p, password in
+                let s = FakeSession(profile: p, password: password, initialStatus: .connected)
+                created.append(s)
+                return s
+            },
+            credentialStore: credStore
+        )
+
+        #expect(manager.openSession(for: profile) == .opened)
+        let fake = try #require(created.all.first)
+        #expect(fake.connectCalls == 1)
+
+        // Rotate stored password and reconnect: session must receive the updated password.
+        credStore.secretsByProfile[profile.id] = "second-pass"
+        manager.reconnectSession(fake)
+        #expect(fake.reconnectPasswords == ["second-pass"])
+        #expect(fake.disconnectCalls == 1)
+        #expect(fake.connectCalls == 2)
+
+        // Simulate store becoming locked: reconnect must abort without disconnecting/reconnecting.
+        credStore.throwOnSecret = EncryptedStoreError.locked
+        manager.reconnectSession(fake)
+        #expect(fake.reconnectPasswords == ["second-pass"])
+        #expect(fake.disconnectCalls == 1)
+        #expect(fake.connectCalls == 2)
+    }
 }

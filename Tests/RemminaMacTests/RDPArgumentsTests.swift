@@ -400,6 +400,27 @@ struct RDPArgumentsTests {
         #expect(!args.contains("/smart-sizing"))
         #expect(!args.contains("/f"))
     }
+
+    @Test("RDP argv builder brackets IPv6 literals in /v: endpoint")
+    func testBuildArgumentsBracketsIPv6() {
+        let args = RDPSession.buildArguments(host: "2001:db8::42", port: 3389)
+        #expect(args.contains("/v:[2001:db8::42]:3389"))
+    }
+
+    @Test("RDPSession disarms prompt scanning on disconnect and re-arms on setPasswordForReconnect")
+    func testPromptScanDisarmsOnDisconnectAndRearmsOnReconnect() async throws {
+        let profile = ConnectionProfile(name: "RDPDisarm", protocolType: .rdp, host: "192.0.2.20", port: 3389)
+        let session = RDPSession(profile: profile, password: "initial-secret")
+
+        session.disconnect()
+        // Once disconnected, prompt scanning is disarmed even if a prompt-like chunk arrives.
+        session.handlePossiblePasswordPrompt(in: Data("Password:".utf8), on: DispatchQueue.global())
+        #expect(session.passwordHandled == false)
+
+        // Re-seeding for reconnect updates the password and re-arms scanning.
+        session.setPasswordForReconnect("rotated-secret")
+        #expect(session.password == "rotated-secret")
+    }
 }
 
 /// Thread-safe invocation counter for the ISSUE-009 test above.

@@ -226,6 +226,23 @@ final class ConnectionManager: SessionDelegate {
     }
 
     func reconnectSession(_ session: any SessionProtocol) {
+        // Sessions release their in-memory password after initial auth (or
+        // post-spawn grace), so re-read the profile's stored credential before
+        // reconnecting. If reading fails (e.g. locked store or denied keychain
+        // prompt), log the error and abort rather than reconnecting without
+        // credentials.
+        do {
+            let password = try credentialStore.secret(.password, for: session.profileId)
+            session.setPasswordForReconnect(password)
+        } catch {
+            AppLogger.shared.log(
+                "Reconnect aborted for \(session.profileName): unable to read stored credential — \(error.localizedDescription)",
+                level: .error,
+                sessionId: session.id,
+                profileId: session.profileId
+            )
+            return
+        }
         session.reconnect()
     }
 

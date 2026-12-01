@@ -24,11 +24,11 @@ enum HostnameValidator {
             case .blockedLoopback:
                 return "Loopback addresses (127.x.x.x, ::1) are blocked for security reasons"
             case .blockedLinkLocal:
-                return "Link-local addresses (169.254.x.x) including cloud metadata endpoints are blocked"
+                return "Link-local addresses (169.254.x.x, fe80::/10) including cloud metadata endpoints are blocked"
             case .blockedPrivateRange:
                 return "Private network addresses are blocked in enterprise mode"
             case .blockedZeroAddress:
-                return "Zero address (0.0.0.0) is not allowed"
+                return "Zero address (0.0.0.0, ::) is not allowed"
             case .malformedURL:
                 return "Hostname format is invalid"
             case .fileURL:
@@ -102,6 +102,15 @@ enum HostnameValidator {
         }
         
         return trimmed
+    }
+
+    /// Formats a host and port as `host:port`, bracketing IPv6 literals
+    /// (`[2001:db8::1]:3389`) so colons inside the address are unambiguous.
+    static func formatHostPort(host: String, port: Int) -> String {
+        if host.contains(":") && !host.hasPrefix("[") {
+            return "[\(host)]:\(port)"
+        }
+        return "\(host):\(port)"
     }
     
 
@@ -186,6 +195,11 @@ enum HostnameValidator {
             return
         }
 
+        // Block :: (unspecified / all-zeros address), matching IPv4 0.0.0.0
+        if rawValue.count == 16, rawValue.allSatisfy({ $0 == 0 }) {
+            throw ValidationError.blockedZeroAddress
+        }
+
         // Block ::1 (loopback)
         if blockLocalhost && ip == IPv6Address.loopback {
             throw ValidationError.blockedLoopback
@@ -194,6 +208,11 @@ enum HostnameValidator {
         // Block link-local (fe80::/10)
         if rawValue.count == 16, rawValue[0] == 0xfe && (rawValue[1] & 0xc0) == 0x80 {
             throw ValidationError.blockedLinkLocal
+        }
+
+        // Optionally block IPv6 Unique Local Addresses (fc00::/7), matching RFC 1918
+        if blockPrivateRanges, rawValue.count == 16, (rawValue[0] & 0xfe) == 0xfc {
+            throw ValidationError.blockedPrivateRange
         }
     }
     

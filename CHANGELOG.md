@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `HostnameValidator.formatHostPort(host:port:)` helper to format endpoints cleanly and bracket IPv6 literals (`[2001:db8::1]:3389`).
+- `Notification.Name.credentialStoreStateDidChange`, posted by `EncryptedFileCredentialStore` on create, save, delete, lock, and unlock so views can refresh credential availability immediately.
+- Detailed engineering log of post-`0.9.1-beta` improvements in [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md).
+
+### Changed
+- `Package.swift` now declares `swift-tools-version: 6.1` (with `swiftLanguageModes: [.v5]`) to match the actual toolchain floor enforced by CI and documented in `README.md` / `CONTRIBUTING.md`.
+- `ProfileImportExport` now delegates field validation (`name`, `host`, `port`, `username`, `domain`, `notes`, `tags`) directly to `ProfileValidator`, removing duplicated checks and enforcing identical security rules on direct `importProfiles(from:)` calls.
+- Cleaned up stale `RDPSession` doc comments that still described `ConnectionManager.defaultFactory` before `SecuritySettings` wiring landed.
+
+### Fixed
+- **Reconnect with stored passwords (SSH, VNC, RDP):** `ConnectionManager.reconnectSession(_:)` (and `RDPSessionView`'s "Retry Connection" button) now re-fetches the profile's stored password via `setPasswordForReconnect(_:)` before reconnecting, and `SSHSession` / `RDPSession` reset prompt-detection state on each launch. Previously, because sessions drop their in-memory password after initial authentication, reconnecting any password-authenticated session failed.
+- **IPv6 endpoint formatting:** `RDPSession` (`/v:[host]:port` and `rdp://full%20address=s:[host]:port`), `ConnectionProfile.connectionString`, and `SSHSession` connection logs now bracket IPv6 literals when appending a port.
+- **Profile Detail authentication visibility:** `ProfileDetailView` now always renders the Authentication section even when `username` and `domain` are empty, so VNC profiles and default-user SSH profiles still show their password storage state and configured SSH key.
+- **Live credential status refresh:** `ProfileDetailView` now updates its password status immediately after editing a profile's password in a sheet or locking/unlocking the encrypted credential store in Settings.
+- **Locked encrypted store message on profile edit:** Editing a profile's password while the encrypted file store is locked now instructs the user to unlock it in `Settings → Security` (matching profile creation) instead of pointing to `System Settings → Privacy & Security`.
+- **Session limit & export error feedback:** `MainView` now shows an alert when opening a session hits `ConnectionManager.maxSessions` (20) or when exporting profiles to disk fails, instead of failing silently.
+
+### Security
+- **IPv6 validation parity:** `HostnameValidator` now blocks the IPv6 unspecified zero address (`::`, matching IPv4 `0.0.0.0`) and blocks IPv6 Unique Local Addresses (`fc00::/7`, matching RFC 1918) when `blockPrivateRanges` is enabled.
+- **Post-grace secret scrubbing & prompt disarming:** `SSHSession` and `RDPSession` now guard in-memory passwords with `OSAllocatedUnfairLock` and nil any unused password (for example, when SSH authenticates via key/agent) as soon as the post-spawn grace window promotes the session to `.connected`. `RDPSession` also disarms PTY password-prompt scanning once connected or disconnected, matching `SSHSession`.
+- **VNC handshake password scoping:** `VNCSession` now atomically consumes and clears its stored password at the start of `performConnection()` rather than retaining it in a `defer` across the entire `messageLoop()`.
+
+### Tests
+- Eliminated the remaining 4 compiler warnings in `RemminaMacTests` (`StressTests`, `VNCWireTests`) so `swift build --build-tests -Xswiftc -warnings-as-errors` also builds cleanly.
+- Added unit tests covering IPv6 `::` and `fc00::/7` validation, `formatHostPort` / `connectionString` / RDP `/v:` IPv6 bracketing, `ConnectionManager.reconnectSession` credential re-fetching and locked-store abort, `RDPSession` prompt disarming and reconnect re-arming, direct `ProfileImportExport.importProfiles` rejection of unsafe hosts/usernames/control-char names, and `EncryptedFileCredentialStore` state notifications.
+
 ## [0.9.1-beta] - 2026-09-21
 
 ### Added

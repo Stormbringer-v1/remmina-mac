@@ -33,6 +33,7 @@ struct MainView: View {
     @State private var profileToDelete: ConnectionProfile?
     @State private var validationError: String?
     @State private var showingValidationError = false
+    @State private var credentialRevision = 0
 
     /// The active credential store. Read directly from `SecuritySettings`
     /// (not `@Environment`, since this view is where the environment value
@@ -98,6 +99,7 @@ struct MainView: View {
                     if let password = password, !password.isEmpty {
                         do {
                             try credentialStore.save(password, kind: .password, for: profile.id)
+                            credentialRevision &+= 1
                         } catch EncryptedStoreError.locked {
                             validationError = "The profile was saved, but its password was not: the encrypted credential store is locked. Unlock it in Settings → Security, then edit this profile to re-enter the password."
                             showingValidationError = true
@@ -135,6 +137,10 @@ struct MainView: View {
                             } else {
                                 try credentialStore.save(password, kind: .password, for: editedProfile.id)
                             }
+                            credentialRevision &+= 1
+                        } catch EncryptedStoreError.locked {
+                            validationError = "The profile changes were saved, but its password could not be updated: the encrypted credential store is locked. Unlock it in Settings → Security, then edit this profile again."
+                            showingValidationError = true
                         } catch {
                             validationError = "Unable to update password in \(credentialStore.displayName). Check System Settings → Privacy & Security."
                             showingValidationError = true
@@ -189,6 +195,7 @@ struct MainView: View {
             if let profile = selectedProfile {
                 ProfileDetailView(
                     profile: profile,
+                    credentialRevision: credentialRevision,
                     onConnect: { connectToProfile(profile) },
                     onEdit: { showingEditProfile = true },
                     onDelete: { requestDelete(profile) }
@@ -287,8 +294,11 @@ struct MainView: View {
         switch connectionManager.openSession(for: profile) {
         case .opened:
             profileStore?.markConnected(profile)
-        case .duplicate, .limitReached:
+        case .duplicate:
             break
+        case .limitReached:
+            validationError = "Maximum concurrent session limit (\(ConnectionManager.maxSessions)) reached. Close an existing session before opening a new one."
+            showingValidationError = true
         case .hostInvalid(let reason):
             validationError = reason
             showingValidationError = true
@@ -361,8 +371,10 @@ struct MainView: View {
             case .opened:
                 profileStore?.markConnected(profile)
                 connectedCount += 1
-            case .duplicate, .limitReached:
+            case .duplicate:
                 break
+            case .limitReached:
+                failures.append((profile.name, "Maximum concurrent session limit (\(ConnectionManager.maxSessions)) reached."))
             case .hostInvalid(let reason):
                 failures.append((profile.name, reason))
             case .keychainFailed(let status):
@@ -393,6 +405,9 @@ struct MainView: View {
         if panel.runModal() == .OK, let url = panel.url {
             if ProfileImportExport.exportToFile(allProfiles, url: url) {
                 AppLogger.shared.log("Exported \(allProfiles.count) profiles to \(url.lastPathComponent)")
+            } else {
+                validationError = "Unable to export profiles to \"\(url.lastPathComponent)\". Check file permissions and available disk space."
+                showingValidationError = true
             }
         }
     }

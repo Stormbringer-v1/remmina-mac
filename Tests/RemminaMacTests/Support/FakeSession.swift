@@ -21,6 +21,7 @@ final class FakeSession: SessionProtocol {
     var connectCalls = 0
     var disconnectCalls = 0
     var receivedInputs: [Data] = []
+    var reconnectPasswords: [String?] = []
 
     init(profile: ConnectionProfile, password: String? = nil, initialStatus: SessionStatus = .connected) {
         self.id = UUID()
@@ -50,6 +51,10 @@ final class FakeSession: SessionProtocol {
 
     func sendInput(_ data: Data) {
         receivedInputs.append(data)
+    }
+
+    func setPasswordForReconnect(_ password: String?) {
+        reconnectPasswords.append(password)
     }
 
     func simulateAsyncStatusChange(_ newStatus: SessionStatus) {

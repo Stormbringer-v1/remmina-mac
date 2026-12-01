@@ -147,7 +147,7 @@ struct RDPSessionView: View {
             .frame(maxWidth: 450)
 
             Button("Retry Connection") {
-                session.reconnect()
+                connectionManager.reconnectSession(session)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)

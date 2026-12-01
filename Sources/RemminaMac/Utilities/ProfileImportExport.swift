@@ -143,66 +143,45 @@ struct ProfileImportExport {
                 profileId = UUID()
             }
 
-            // Validate name
-            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw ImportError.invalidProfileData(index: index, reason: "Name cannot be empty")
-            }
-            guard name.count <= 100 else {
-                throw ImportError.invalidProfileData(index: index, reason: "Name too long (max 100 chars)")
-            }
-            
-            // Validate hostname format (but don't block private IPs on import - let user decide)
-            let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedHost.isEmpty else {
-                throw ImportError.invalidProfileData(index: index, reason: "Host cannot be empty")
-            }
-            guard trimmedHost.count <= 253 else {
-                throw ImportError.invalidProfileData(index: index, reason: "Host too long (max 253 chars)")
-            }
-            
-            // Validate port range
-            guard port >= 1 && port <= 65535 else {
-                throw ImportError.invalidProfileData(index: index, reason: "Port must be 1-65535, got \(port)")
-            }
-            
             // Validate protocol enum
-            guard ProtocolType(rawValue: protocolType) != nil else {
+            guard let proto = ProtocolType(rawValue: protocolType) else {
                 throw ImportError.invalidProfileData(index: index, reason: "Invalid protocol '\(protocolType)'. Must be SSH, VNC, or RDP")
             }
-            
-            // Validate username length
-            guard username.count <= 64 else {
-                throw ImportError.invalidProfileData(index: index, reason: "Username too long (max 64 chars)")
-            }
-            
-            // Validate domain length
-            guard domain.count <= 255 else {
-                throw ImportError.invalidProfileData(index: index, reason: "Domain too long (max 255 chars)")
-            }
-            
-            // Validate notes length
-            guard notes.count <= 1000 else {
-                throw ImportError.invalidProfileData(index: index, reason: "Notes too long (max 1000 chars)")
-            }
-            
-            // Validate tags (max 10 tags, max 50 chars each, no commas, no control chars)
+
+            // Delegate field validation to ProfileValidator so direct callers of
+            // importProfiles(from:) enforce the same security checks (control
+            // characters in names, link-local/metacharacter hosts, leading-hyphen
+            // or shell-metacharacter usernames, tag rules, and length bounds)
+            // as interactive profile creation. Private/loopback hosts remain
+            // allowed on import.
+            let validatedName: String
+            let validatedHost: String
+            let validatedPort: Int
+            let validatedUsername: String
+            let validatedDomain: String
+            let validatedNotes: String
             let validatedTags: [String]
             do {
+                validatedName = try ProfileValidator.validateName(name)
+                validatedHost = try ProfileValidator.validateHost(host, blockPrivateRanges: false, blockLocalhost: false)
+                validatedPort = try ProfileValidator.validatePort(port)
+                validatedUsername = try ProfileValidator.validateUsername(username)
+                validatedDomain = try ProfileValidator.validateDomain(domain)
+                validatedNotes = try ProfileValidator.validateNotes(notes)
                 validatedTags = try ProfileValidator.validateTags(tags)
             } catch let error as ProfileValidator.ValidationError {
                 throw ImportError.invalidProfileData(index: index, reason: error.localizedDescription)
             }
-            
-            let proto = ProtocolType(rawValue: protocolType) ?? .ssh
+
             return ConnectionProfile(
                 id: profileId,
-                name: name,
+                name: validatedName,
                 protocolType: proto,
-                host: trimmedHost,
-                port: port,
-                username: username,
-                domain: domain,
-                notes: notes,
+                host: validatedHost,
+                port: validatedPort,
+                username: validatedUsername,
+                domain: validatedDomain,
+                notes: validatedNotes,
                 tags: validatedTags,
                 isFavorite: isFavorite,
                 connectOnOpen: connectOnOpen,

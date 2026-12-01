@@ -83,16 +83,18 @@ final class ConnectionProfile {
             .joined(separator: ",")
     }
 
-    /// Returns the connection string in the form user@host:port
+    /// Returns the connection string in the form user@host or user@host:port
+    /// (bracketing IPv6 literals when appending a non-default port).
     var connectionString: String {
         var parts = ""
         if !username.isEmpty {
             parts += "\(username)@"
         }
-        parts += host
         let defaultPort = protocolType.defaultPort
         if port != defaultPort {
-            parts += ":\(port)"
+            parts += HostnameValidator.formatHostPort(host: host, port: port)
+        } else {
+            parts += host
         }
         return parts
     }

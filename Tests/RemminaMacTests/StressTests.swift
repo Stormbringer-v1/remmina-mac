@@ -546,10 +546,10 @@ struct StressTests {
     @Test("VNCCanvasView and SwiftTerm.TerminalView conform to SessionFocusable")
     @MainActor
     func testSessionFocusableConformances() {
-        let vncCanvas = VNCCanvasView()
+        let vncCanvas: NSView = VNCCanvasView()
         #expect(vncCanvas is SessionFocusable)
 
-        let terminal = SwiftTerm.TerminalView(frame: .zero)
+        let terminal: NSView = SwiftTerm.TerminalView(frame: .zero)
         #expect(terminal is SessionFocusable)
     }
 }

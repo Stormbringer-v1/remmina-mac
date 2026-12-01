@@ -56,10 +56,11 @@ final class VNCSession: SessionProtocol {
 
     private let host: String
     private let port: Int
-    /// Held only until the VNC DES auth challenge is answered in
-    /// `performVNCAuth()`. The read thread also `defer { password = nil }`s
-    /// it at the top of `performConnection` so any failure path drops it.
-    private var password: String?
+    /// Held only until consumed at the start of `performConnection()`, so
+    /// neither a connected session nor a failed handshake retains the secret
+    /// in memory, and a reconnect can safely re-seed a fresh copy without
+    /// racing a dying read thread's teardown.
+    private let passwordLock: OSAllocatedUnfairLock<String?>
 
     /// Native socket backing the connection. We use raw BSD sockets
     /// rather than CFStream because CFStream requires a run loop to
@@ -169,10 +170,11 @@ final class VNCSession: SessionProtocol {
         self.profileName = profile.name
         self.host = profile.host
         self.port = profile.port
-        self.password = password
+        self.passwordLock = OSAllocatedUnfairLock(initialState: password)
     }
 
     deinit {
+        passwordLock.withLock { $0 = nil }
         // Detached teardown — `deinit` may run on any thread, so we just
         // set the running flag and shutdown the socket. The read thread
         // observes the flag and exits, closing the streams itself.
@@ -188,7 +190,7 @@ final class VNCSession: SessionProtocol {
         status = .connecting
         runningLock.withLock { $0 = false }
         cancelledLock.withLock { $0 = false }
-        AppLogger.shared.log("VNC: Connecting to \(host):\(port)")
+        AppLogger.shared.log("VNC: Connecting to \(HostnameValidator.formatHostPort(host: host, port: port))")
 
         startConnectionTimeout()
 
@@ -228,6 +230,10 @@ final class VNCSession: SessionProtocol {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.connect()
         }
+    }
+
+    func setPasswordForReconnect(_ password: String?) {
+        passwordLock.withLock { $0 = password }
     }
 
     func sendInput(_ data: Data) {
@@ -337,9 +343,14 @@ final class VNCSession: SessionProtocol {
     // MARK: - Connection setup
 
     private func performConnection() {
-        // Drop the password reference at the end of this scope no matter
-        // what happens (handshake success, failure, timeout, disconnect).
-        defer { password = nil }
+        // Atomically consume the password at the start of this attempt so it
+        // goes out of scope as soon as `performHandshake` returns (never
+        // lingering across `messageLoop()`) and never wipes a password staged
+        // later for a reconnect.
+        let handshakePassword = passwordLock.withLock { value -> String? in
+            defer { value = nil }
+            return value
+        }
 
         // Resolve `host` with getaddrinfo rather than inet_addr (PROBLEMS.md
         // ISSUE-028). inet_addr only parses dotted-quad IPv4 text and
@@ -395,7 +406,7 @@ final class VNCSession: SessionProtocol {
         }
 
         do {
-            try performHandshake()
+            try performHandshake(password: handshakePassword)
         } catch {
             fail(error.localizedDescription)
             return
@@ -606,7 +617,7 @@ final class VNCSession: SessionProtocol {
 
     // MARK: - RFB Handshake
 
-    private func performHandshake() throws {
+    private func performHandshake(password: String?) throws {
         // 1. Read server protocol version
         let versionBytes = try readExact(count: 12)
         let versionStr = String(bytes: versionBytes, encoding: .ascii) ?? ""
@@ -636,9 +647,9 @@ final class VNCSession: SessionProtocol {
 
         if secTypes.contains(1) {
             writeData(Data([1]))      // None
-            } else if secTypes.contains(2) {
+        } else if secTypes.contains(2) {
             writeData(Data([2]))      // VNC Auth
-                try performVNCAuth()
+            try performVNCAuth(password: password)
         } else {
             throw VNCError.unsupportedSecurity
         }
@@ -704,7 +715,7 @@ final class VNCSession: SessionProtocol {
         return minor
     }
 
-    private func performVNCAuth() throws {
+    private func performVNCAuth(password: String?) throws {
         let challenge = try readExact(count: 16)
 
         guard let pwd = password, !pwd.isEmpty else {
@@ -713,7 +724,6 @@ final class VNCSession: SessionProtocol {
 
         let response = vncEncryptChallenge(challenge: challenge, password: pwd)
         writeData(Data(response))
-        password = nil
     }
 
     private func vncEncryptChallenge(challenge: [UInt8], password: String) -> [UInt8] {

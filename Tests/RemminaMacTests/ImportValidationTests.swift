@@ -591,4 +591,40 @@ struct ImportValidationTests {
         }
         #expect(store.allProfiles().isEmpty)
     }
+
+    @Test("importProfiles directly rejects dangerous hosts, option-injecting usernames, and control-char names")
+    func testImportDirectlyRejectsUnsafeFields() {
+        let badPayloads: [(label: String, name: String, host: String, username: String)] = [
+            ("link-local metadata host", "Meta", "169.254.169.254", "admin"),
+            ("shell metacharacter host", "Meta", "example.com;id", "admin"),
+            ("leading-hyphen username", "HyphenUser", "example.com", "-oProxyCommand=evil"),
+            ("shell metacharacter username", "BadUser", "example.com", "admin;whoami"),
+            ("control character in name", "Bad\\u0007Name", "example.com", "admin"),
+        ]
+
+        for payload in badPayloads {
+            let json = """
+            {
+                "version": 1,
+                "exportDate": "2026-01-01T00:00:00Z",
+                "profiles": [{
+                    "name": "\(payload.name)",
+                    "protocolType": "SSH",
+                    "host": "\(payload.host)",
+                    "port": 22,
+                    "username": "\(payload.username)",
+                    "domain": "",
+                    "notes": "",
+                    "tags": [],
+                    "isFavorite": false,
+                    "connectOnOpen": false
+                }]
+            }
+            """
+            let data = Data(json.utf8)
+            #expect(throws: ProfileImportExport.ImportError.self, "Expected importProfiles to reject \(payload.label)") {
+                _ = try ProfileImportExport.importProfiles(from: data)
+            }
+        }
+    }
 }

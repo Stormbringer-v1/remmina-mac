@@ -221,7 +221,7 @@ struct VNCWireTests {
         let server = try FakeVNCServer.start()
         defer { server.stop() }
         var session: VNCSession? = makeSession(port: server.port, name: "StuckRead")
-        weak var weakSession = session
+        weak let weakSession = session
         session?.connect()
         #expect(server.waitForClient())
         // Send the version banner so the read advances past the
@@ -301,7 +301,7 @@ struct VNCWireTests {
         // `attemptConnect`'s `waitForConnect` EINPROGRESS/poll path rather
         // than an immediate ECONNREFUSED.
         var session: VNCSession? = makeSession(host: "192.0.2.13", port: 3389, name: "Blackhole")
-        weak var weakSession = session
+        weak let weakSession = session
         // Inject a short connect deadline so the test doesn't wait out the
         // real 15s (PROBLEMS.md ISSUE-028's remediation guide applies the
         // same "make it injectable" pattern used for readTimeoutSeconds).
