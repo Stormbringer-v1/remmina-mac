@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -25,7 +25,8 @@ let package = Package(
             dependencies: ["RemminaMac"],
             path: "Tests/RemminaMacTests"
         )
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )
 
 // App bundle packaging (Info.plist, entitlements, AppIcon.icns) is handled

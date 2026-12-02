@@ -18,6 +18,12 @@ final class ConnectionManager: SessionDelegate {
     /// `session.status` directly.
     private(set) var sessionStatuses: [UUID: SessionStatus] = [:]
 
+    /// User-facing error message set when `reconnectSession(_:)` cannot read
+    /// stored credentials (e.g. locked encrypted store or Keychain failure).
+    /// Presented once as an alert in `MainView` and cleared on dismissal or on
+    /// the next successful reconnect.
+    var reconnectFailureMessage: String?
+
     /// Tracks which sessions need health checks after system wake
     private var needsHealthCheck = false
 
@@ -225,8 +231,59 @@ final class ConnectionManager: SessionDelegate {
         updateDockBadge()
     }
 
-    func reconnectSession(_ session: any SessionProtocol) {
+    /// Result of a `reconnectSession` attempt, mirroring `openSession`'s
+    /// credential-read failure branches so callers and tests can distinguish
+    /// a locked encrypted store from a Keychain error.
+    enum ReconnectResult: Equatable {
+        case reconnecting
+        case storeLocked(String)
+        case keychainFailed(OSStatus)
+    }
+
+    @discardableResult
+    func reconnectSession(_ session: any SessionProtocol) -> ReconnectResult {
+        // Sessions drop their in-memory password reference after initial auth
+        // (or post-spawn grace for SSH), so re-read the profile's stored
+        // credential before reconnecting. If reading fails (e.g. locked store
+        // or denied keychain prompt), surface the failure and abort rather
+        // than reconnecting without credentials.
+        let password: String?
+        do {
+            password = try credentialStore.secret(.password, for: session.profileId)
+        } catch KeychainError.unexpectedStatus(let status) {
+            reconnectFailureMessage = KeychainError.unexpectedStatus(status).localizedDescription
+            AppLogger.shared.log(
+                "Reconnect aborted: Keychain read failed for \(session.profileName) — status \(status)",
+                level: .error,
+                sessionId: session.id,
+                profileId: session.profileId
+            )
+            return .keychainFailed(status)
+        } catch EncryptedStoreError.locked {
+            let message = "Credential storage (Encrypted file) is locked. Unlock it in Settings → Security, then try again."
+            reconnectFailureMessage = message
+            AppLogger.shared.log(
+                "Reconnect aborted: \(session.profileName) needs the encrypted credential store unlocked first",
+                level: .error,
+                sessionId: session.id,
+                profileId: session.profileId
+            )
+            return .storeLocked(message)
+        } catch {
+            reconnectFailureMessage = KeychainError.unexpectedStatus(errSecIO).localizedDescription
+            AppLogger.shared.log(
+                "Reconnect aborted: Keychain read failed for \(session.profileName) — \(error.localizedDescription)",
+                level: .error,
+                sessionId: session.id,
+                profileId: session.profileId
+            )
+            return .keychainFailed(errSecIO)
+        }
+
+        reconnectFailureMessage = nil
+        session.setPasswordForReconnect(password)
         session.reconnect()
+        return .reconnecting
     }
 
     // MARK: - Sleep/Wake Health Check

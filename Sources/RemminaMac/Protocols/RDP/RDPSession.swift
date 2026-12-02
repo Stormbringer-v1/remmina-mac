@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import os
 
 /// RDP session that runs a local `xfreerdp` (FreeRDP) on a pseudo-terminal, or
 /// hands off to the Microsoft Remote Desktop URL scheme when xfreerdp is absent.
@@ -37,17 +38,23 @@ final class RDPSession: SessionProtocol {
     private let host: String
     private let port: Int
     private let username: String
-    /// Held until written to the PTY in response to xfreerdp's password prompt,
-    /// then nilled. Not `private` so tests can drive `handlePossiblePasswordPrompt`
-    /// directly (ISSUE-005).
-    var password: String?
+    /// Held until written to the PTY in response to xfreerdp's password prompt
+    /// (or handed off to Microsoft Remote Desktop / deinitialized), then nilled
+    /// to drop the in-memory reference. Retained across the post-spawn grace
+    /// promotion because `xfreerdp` may prompt only after XQuartz, TCP, and TLS
+    /// finish starting. Lock-guarded for thread-safe clearing and reconnect
+    /// re-seeding; internal visibility is preserved so tests can drive
+    /// `handlePossiblePasswordPrompt` directly.
+    private let passwordLock: OSAllocatedUnfairLock<String?>
+    var password: String? {
+        get { passwordLock.withLock { $0 } }
+        set { passwordLock.withLock { $0 = newValue } }
+    }
     private let domain: String
 
-    // ISSUE-032: read once at construction (main-thread-only `SecuritySettings`
-    // is @MainActor-isolated) instead of via the main-actor isolation-assertion
-    // helper previously used inside `connect()`, which traps if `connect()` is
-    // ever called off main. See the note on `init` below — the caller
-    // (`ConnectionManager.defaultFactory`) does not currently pass these through.
+    // Captured at construction from `@MainActor`-isolated `SecuritySettings`
+    // via `ConnectionManager.defaultFactory`, keeping `connect()` safe to call
+    // from any thread.
     private let ignoreCert: Bool
     private let displayMode: RDPDisplayMode
     private let clipboard: Bool
@@ -64,6 +71,18 @@ final class RDPSession: SessionProtocol {
     /// will be answered. Touched only on the read queue. Not `private` — see
     /// `detector`.
     var passwordHandled = false
+    /// Armed at construction (so unit tests driving `handlePossiblePasswordPrompt`
+    /// directly work without launching `xfreerdp`) and re-armed on each launch
+    /// or reconnect password update, then disarmed once the password is
+    /// delivered or the session tears down. Kept armed across the post-spawn
+    /// `.connected` promotion so a late `xfreerdp` prompt is still answered.
+    private let promptScanEnabled = OSAllocatedUnfairLock<Bool>(initialState: true)
+
+    /// Read-only test hook exposing whether PTY password-prompt scanning is
+    /// currently armed.
+    var isPromptScanArmed: Bool {
+        promptScanEnabled.withLock { $0 }
+    }
 
     /// Injectable xfreerdp lookup (ISSUE-006) so tests can force "not found"
     /// without touching the filesystem or spawning a process.
@@ -88,21 +107,16 @@ final class RDPSession: SessionProtocol {
 
     /// - Parameters:
     ///   - ignoreCert: mirrors `SecuritySettings.shared.rdpIgnoreCertificate`.
-    ///     Defaults to `false` (safe default: certificate verification stays
-    ///     on) because this session no longer reads `SecuritySettings` itself
-    ///     (ISSUE-032). **Follow-up required**: `ConnectionManager.defaultFactory`
-    ///     needs to read `SecuritySettings.shared` on the main thread and pass
-    ///     the live value in; until then RDP sessions always verify certs and
-    ///     never enable clipboard sharing regardless of the user's setting.
+    ///     Defaults to `false` (certificate verification via `/cert:tofu`).
     ///   - clipboard: mirrors `SecuritySettings.shared.allowRemoteClipboard ||
-    ///     SecuritySettings.shared.sendLocalClipboard`. Same follow-up applies.
+    ///     SecuritySettings.shared.sendLocalClipboard`. Defaults to `false`.
     init(profile: ConnectionProfile, password: String? = nil, ignoreCert: Bool = false, clipboard: Bool = false, displayMode: RDPDisplayMode = .fullscreen) {
         self.profileId = profile.id
         self.profileName = profile.name
         self.host = profile.host
         self.port = profile.port
         self.username = profile.username
-        self.password = password
+        self.passwordLock = OSAllocatedUnfairLock(initialState: password)
         self.domain = profile.domain
         self.ignoreCert = ignoreCert
         self.displayMode = displayMode
@@ -110,13 +124,14 @@ final class RDPSession: SessionProtocol {
     }
 
     deinit {
+        password = nil
         cleanupAllResources()
     }
 
     func connect() {
         guard !status.isActive else { return }
         status = .connecting
-        AppLogger.shared.log("RDP: Connecting to \(host):\(port)")
+        AppLogger.shared.log("RDP: Connecting to \(HostnameValidator.formatHostPort(host: host, port: port))")
         startConnectionTimeout()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.startRDPConnection()
@@ -136,6 +151,11 @@ final class RDPSession: SessionProtocol {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.connect()
         }
+    }
+
+    func setPasswordForReconnect(_ password: String?) {
+        self.password = password
+        self.promptScanEnabled.withLock { $0 = true }
     }
 
     func sendInput(_ data: Data) {
@@ -198,14 +218,31 @@ final class RDPSession: SessionProtocol {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             DispatchQueue.main.async {
-                guard self.status == .connecting else { return }
-                self.cancelConnectionTimeout()
-                self.status = .connected
-                AppLogger.shared.log("RDP: xfreerdp running for \(self.host)")
+                self.promoteAfterPostSpawnGraceIfConnecting()
             }
         }
         connectedWorkItem = work
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + RDPSession.postSpawnGraceSeconds, execute: work)
+    }
+
+    /// Body of the post-spawn grace promotion. Not `private` so tests can
+    /// exercise grace promotion deterministically without spawning `xfreerdp`
+    /// or waiting `postSpawnGraceSeconds`. Does not disarm prompt scanning or
+    /// drop `password`: `xfreerdp` prints its prompt only after XQuartz, TCP,
+    /// and TLS are up, which can exceed the grace window.
+    func promoteAfterPostSpawnGraceIfConnecting() {
+        guard status == .connecting else { return }
+        cancelConnectionTimeout()
+        status = .connected
+        AppLogger.shared.log("RDP: xfreerdp running for \(host)")
+    }
+
+    /// Test hook: transitions a `.disconnected` session to `.connecting` without
+    /// spawning `xfreerdp`, so tests can drive `promoteAfterPostSpawnGraceIfConnecting()`
+    /// against a manually-launched `pty`.
+    func markConnectingForTesting() {
+        guard status == .disconnected else { return }
+        status = .connecting
     }
 
     // MARK: - Cleanup
@@ -215,6 +252,7 @@ final class RDPSession: SessionProtocol {
         cancelConnectionTimeout()
         connectedWorkItem?.cancel()
         connectedWorkItem = nil
+        promptScanEnabled.withLock { $0 = false }
         pty.terminate()
         pty.closeMaster()
     }
@@ -232,7 +270,7 @@ final class RDPSession: SessionProtocol {
         ignoreCert: Bool = false,
         clipboard: Bool = false
     ) -> [String] {
-        var args: [String] = ["/v:\(host):\(port)"]
+        var args: [String] = ["/v:\(HostnameValidator.formatHostPort(host: host, port: port))"]
         if !username.isEmpty { args.append("/u:\(username)") }
         if !domain.isEmpty { args.append("/d:\(domain)") }
         // Display sizing. Previously this always pinned /size:1280x800 and
@@ -368,7 +406,7 @@ final class RDPSession: SessionProtocol {
         var env = ProcessInfo.processInfo.environment
         env["TERM"] = "xterm-256color"
 
-        AppLogger.shared.log("RDP: Starting xfreerdp for \(host):\(port)")
+        AppLogger.shared.log("RDP: Starting xfreerdp for \(HostnameValidator.formatHostPort(host: host, port: port))")
 
         // Ensure the previous pty (if any, e.g. from a prior reconnect attempt)
         // is cleanly terminated/closed, then create a fresh instance (ISSUE-010).
@@ -376,6 +414,10 @@ final class RDPSession: SessionProtocol {
         pty.closeMaster()
         let newPty = PTYProcess()
         pty = newPty
+
+        passwordHandled = false
+        detector.reset()
+        promptScanEnabled.withLock { $0 = true }
 
         do {
             // Capture `newPty` (not `self.pty`) so a stale exit callback from a
@@ -469,7 +511,7 @@ final class RDPSession: SessionProtocol {
     /// `PasswordPromptDetector` SSH uses, and writes the stored password only
     /// when the detector matches AND `pty.echoEnabled() == false` (ISSUE-005).
     func handlePossiblePasswordPrompt(in chunk: Data, on queue: DispatchQueue) {
-        guard !passwordHandled else { return }
+        guard !passwordHandled, promptScanEnabled.withLock({ $0 }) else { return }
         guard let pwd = password, !pwd.isEmpty else {
             passwordHandled = true
             return
@@ -484,7 +526,10 @@ final class RDPSession: SessionProtocol {
         } else {
             // Prompt matched but echo might still be switching; schedule a 100ms re-check.
             queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self = self, !self.passwordHandled, let p = self.password else { return }
+                guard let self = self,
+                      !self.passwordHandled,
+                      self.promptScanEnabled.withLock({ $0 }),
+                      let p = self.password else { return }
                 if self.pty.echoEnabled() == false && self.detector.matches() {
                     self.deliverPassword(p)
                 }
@@ -494,6 +539,7 @@ final class RDPSession: SessionProtocol {
 
     private func deliverPassword(_ pwd: String) {
         passwordHandled = true
+        promptScanEnabled.withLock { $0 = false }
         pty.write(Data((pwd + "\n").utf8))
         password = nil
         detector.reset()
@@ -510,12 +556,14 @@ final class RDPSession: SessionProtocol {
     // MARK: - Microsoft Remote Desktop fallback
 
     private func tryMicrosoftRemoteDesktop() -> Bool {
-        let msrdURL = "rdp://full%20address=s:\(host):\(port)"
+        let endpoint = HostnameValidator.formatHostPort(host: host, port: port)
+        let msrdURL = "rdp://full%20address=s:\(endpoint)"
         guard let url = URL(string: msrdURL) else { return false }
 
         if msrdAvailable(url) {
-            // Handing off to the external app; we can no longer observe status,
-            // so report `.disconnected` rather than a false `.connected`.
+            // Handing off to the external app; drop the in-memory password
+            // reference and report `.disconnected` since status is no longer observable.
+            password = nil
             DispatchQueue.main.async { [weak self] in
                 self?.cancelConnectionTimeout()
                 NSWorkspace.shared.open(url)

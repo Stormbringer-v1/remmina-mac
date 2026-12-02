@@ -390,4 +390,40 @@ struct EncryptedFileCredentialStoreTests {
         #expect(store.persists == true)
         #expect(store.displayName == "Encrypted file (portable)")
     }
+
+    @Test("Posts credentialStoreStateDidChange notification on create, save, lock, and unlock")
+    func testPostsStateDidChangeNotifications() throws {
+        let dir = makeTempDirectory()
+        defer { cleanup(dir) }
+        let store = EncryptedFileCredentialStore(directory: dir)
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let counter = Counter()
+        let token = NotificationCenter.default.addObserver(
+            forName: .credentialStoreStateDidChange,
+            object: store,
+            queue: nil
+        ) { _ in
+            counter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        try store.createStore(withPassphrase: "notify-pass")
+        #expect(counter.count == 1)
+
+        let id = UUID()
+        try store.save("secret", kind: .password, for: id)
+        #expect(counter.count == 2)
+
+        store.lock()
+        #expect(counter.count == 3)
+
+        try store.unlock(withPassphrase: "notify-pass")
+        #expect(counter.count == 4)
+    }
 }

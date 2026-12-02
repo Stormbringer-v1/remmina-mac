@@ -30,10 +30,16 @@ final class SSHSession: SessionProtocol {
     private let host: String
     private let port: Int
     private let username: String
-    /// Held until written to the PTY in response to ssh's password prompt, then
-    /// nilled. Swift does not guarantee zeroing of String storage on release,
-    /// but dropping the reference is the best the language allows.
-    private var password: String?
+    /// Held only until written to the PTY in response to ssh's password prompt
+    /// or until the session promotes to `.connected` (e.g. via SSH key/agent),
+    /// then nilled to drop the in-memory reference. Lock-guarded because it is
+    /// read on the PTY read queue, cleared on the main queue after the
+    /// post-spawn grace window, and re-seeded on reconnect.
+    private let passwordLock: OSAllocatedUnfairLock<String?>
+    private var password: String? {
+        get { passwordLock.withLock { $0 } }
+        set { passwordLock.withLock { $0 = newValue } }
+    }
     let effectiveKeyPath: String
     /// Set at construction when `SSHKeyValidator` rejects the profile's
     /// configured key (bad permissions, path traversal, missing file, …).
@@ -79,7 +85,7 @@ final class SSHSession: SessionProtocol {
         self.host = profile.host
         self.port = profile.port
         self.username = profile.username
-        self.password = password
+        self.passwordLock = OSAllocatedUnfairLock(initialState: password)
 
         if !profile.sshKeyPath.isEmpty {
             do {
@@ -97,6 +103,7 @@ final class SSHSession: SessionProtocol {
     }
 
     deinit {
+        password = nil
         cleanupAllResources()
     }
 
@@ -128,6 +135,10 @@ final class SSHSession: SessionProtocol {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.connect()
         }
+    }
+
+    func setPasswordForReconnect(_ password: String?) {
+        self.password = password
     }
 
     func sendInput(_ data: Data) {
@@ -202,7 +213,7 @@ final class SSHSession: SessionProtocol {
 
     private var hostDescription: String {
         let user = username.isEmpty ? "" : "\(username)@"
-        return "\(user)\(host):\(port)"
+        return "\(user)\(HostnameValidator.formatHostPort(host: host, port: port))"
     }
 
     // MARK: - Timers
@@ -239,8 +250,11 @@ final class SSHSession: SessionProtocol {
                 guard self.status == .connecting else { return }
                 self.cancelConnectionTimeout()
                 // Authentication is behind us: any later "password:" or
-                // "passphrase:" text is the remote shell's business.
+                // "passphrase:" text is the remote shell's business, and we
+                // drop the in-memory reference to any unused stored password
+                // (e.g. when key/agent auth succeeded).
                 self.promptScanEnabled.withLock { $0 = false }
+                self.password = nil
                 self.status = .connected
                 AppLogger.shared.log("SSH: Connected to \(self.host)", sessionId: self.id, profileId: self.profileId, component: "SSHSession")
             }
@@ -290,6 +304,9 @@ final class SSHSession: SessionProtocol {
 
         AppLogger.shared.log("SSH: Connecting to \(hostDescription)", sessionId: id, profileId: profileId, component: "SSHSession")
 
+        passwordHandled = false
+        detector.reset()
+        recentOutputLock.withLock { $0 = "" }
         promptScanEnabled.withLock { $0 = true }
 
         do {

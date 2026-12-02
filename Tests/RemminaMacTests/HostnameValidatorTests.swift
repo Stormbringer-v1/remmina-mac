@@ -194,4 +194,41 @@ struct HostnameValidatorTests {
         let result = try HostnameValidator.validate("  example.com  ")
         #expect(result == "example.com")
     }
+
+    // MARK: - IPv6 Parity & Endpoint Formatting
+
+    @Test("Block IPv6 unspecified zero address ::")
+    func testBlockIPv6ZeroAddress() {
+        #expect(throws: HostnameValidator.ValidationError.blockedZeroAddress) {
+            try HostnameValidator.validate("::")
+        }
+    }
+
+    @Test("IPv6 Unique Local Address (fc00::/7) allowed by default, blocked when blockPrivateRanges is true")
+    func testIPv6UniqueLocalRange() throws {
+        let allowed = try HostnameValidator.validate("fd00::1", blockPrivateRanges: false)
+        #expect(allowed == "fd00::1")
+
+        #expect(throws: HostnameValidator.ValidationError.blockedPrivateRange) {
+            try HostnameValidator.validate("fd00::1", blockPrivateRanges: true)
+        }
+        #expect(throws: HostnameValidator.ValidationError.blockedPrivateRange) {
+            try HostnameValidator.validate("fc00::abcd", blockPrivateRanges: true)
+        }
+    }
+
+    @Test("formatHostPort and ConnectionProfile.connectionString bracket IPv6 literals")
+    func testFormatHostPortBracketsIPv6() {
+        #expect(HostnameValidator.formatHostPort(host: "2001:db8::1", port: 3389) == "[2001:db8::1]:3389")
+        #expect(HostnameValidator.formatHostPort(host: "::1", port: 2222) == "[::1]:2222")
+        #expect(HostnameValidator.formatHostPort(host: "[::1]", port: 2222) == "[::1]:2222")
+        #expect(HostnameValidator.formatHostPort(host: "192.168.1.10", port: 22) == "192.168.1.10:22")
+        #expect(HostnameValidator.formatHostPort(host: "server.local", port: 5900) == "server.local:5900")
+
+        let defaultPortIPv6 = ConnectionProfile(name: "IPv6 Default", protocolType: .ssh, host: "2001:db8::1", port: 22, username: "ops")
+        #expect(defaultPortIPv6.connectionString == "ops@2001:db8::1")
+
+        let customPortIPv6 = ConnectionProfile(name: "IPv6 Custom", protocolType: .ssh, host: "2001:db8::1", port: 2222, username: "ops")
+        #expect(customPortIPv6.connectionString == "ops@[2001:db8::1]:2222")
+    }
 }

@@ -42,6 +42,9 @@ protocol SessionProtocol: AnyObject {
     func disconnect()
     func reconnect()
     func sendInput(_ data: Data)
+    /// Re-supplies a freshly fetched password immediately before a reconnect
+    /// attempt, since sessions drop their in-memory password after initial use.
+    func setPasswordForReconnect(_ password: String?)
 }
 
 extension SessionProtocol {
@@ -49,4 +52,6 @@ extension SessionProtocol {
         disconnect()
         connect()
     }
+
+    func setPasswordForReconnect(_ password: String?) {}
 }

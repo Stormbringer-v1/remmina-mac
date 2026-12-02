@@ -3,6 +3,13 @@ import CryptoKit
 import CommonCrypto
 import Security
 
+extension Notification.Name {
+    /// Posted whenever `EncryptedFileCredentialStore` changes its lock or
+    /// stored-secrets state so views displaying credential availability can
+    /// refresh immediately.
+    static let credentialStoreStateDidChange = Notification.Name("com.remmina-mac.credentialStoreStateDidChange")
+}
+
 /// Errors from `EncryptedFileCredentialStore`.
 ///
 /// `wrongPassphrase` covers both "the passphrase is actually wrong" and
@@ -161,6 +168,7 @@ final class EncryptedFileCredentialStore: CredentialStore {
         stateLock.lock()
         keyBox.key = key
         stateLock.unlock()
+        NotificationCenter.default.post(name: .credentialStoreStateDidChange, object: self)
     }
 
     /// Derives the key from `passphrase` and the persisted salt, then
@@ -185,6 +193,7 @@ final class EncryptedFileCredentialStore: CredentialStore {
         stateLock.lock()
         keyBox.key = key
         stateLock.unlock()
+        NotificationCenter.default.post(name: .credentialStoreStateDidChange, object: self)
     }
 
     /// Drops the derived key from memory. Nothing else changes on disk.
@@ -192,6 +201,7 @@ final class EncryptedFileCredentialStore: CredentialStore {
         stateLock.lock()
         keyBox.key = nil
         stateLock.unlock()
+        NotificationCenter.default.post(name: .credentialStoreStateDidChange, object: self)
     }
 
     func secret(_ kind: SecretKind, for profileId: UUID) throws -> String? {
@@ -244,6 +254,7 @@ final class EncryptedFileCredentialStore: CredentialStore {
             throw EncryptedStoreError.corruptStore("salt is not valid base64")
         }
         try writeEnvelope(secrets: dict, key: key, salt: salt, iterations: envelope.iterations)
+        NotificationCenter.default.post(name: .credentialStoreStateDidChange, object: self)
     }
 
     // MARK: - Envelope (file format)

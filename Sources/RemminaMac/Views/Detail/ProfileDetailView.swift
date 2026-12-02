@@ -3,6 +3,7 @@ import SwiftUI
 /// Detail view showing full profile information with actions.
 struct ProfileDetailView: View {
     let profile: ConnectionProfile
+    var credentialRevision: Int = 0
     let onConnect: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -35,10 +36,10 @@ struct ProfileDetailView: View {
                 // Connection info
                 connectionSection
 
-                // Authentication
-                if !profile.username.isEmpty || !profile.domain.isEmpty {
-                    authSection
-                }
+                // Authentication — always shown so password storage state and
+                // SSH keys remain visible even when username/domain are blank
+                // (e.g. VNC profiles or SSH using the default local user).
+                authSection
 
                 // Tags
                 if !profile.tags.isEmpty {
@@ -67,6 +68,10 @@ struct ProfileDetailView: View {
         // a Keychain → EncryptedFile switch (both `persists == true`) would
         // otherwise be missed entirely.
         .onChange(of: SecuritySettings.shared.credentialBackend) { _, _ in refreshHasStoredPassword() }
+        .onChange(of: credentialRevision) { _, _ in refreshHasStoredPassword() }
+        .onReceive(NotificationCenter.default.publisher(for: .credentialStoreStateDidChange).receive(on: RunLoop.main)) { _ in
+            refreshHasStoredPassword()
+        }
     }
 
     // MARK: - Sections
@@ -243,7 +248,10 @@ struct ProfileDetailView: View {
     private func refreshHasStoredPassword() {
         // No point querying a store that persists nothing — the "storage
         // disabled" caption is rendered directly from `credentialStore.persists`.
-        guard credentialStore.persists else { return }
+        guard credentialStore.persists else {
+            passwordStatus = .notSet
+            return
+        }
         do {
             // `hasSecret` (not `secret`) — merely checking existence must
             // not pull the password itself into memory or risk a Keychain

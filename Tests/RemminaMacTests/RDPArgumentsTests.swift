@@ -400,6 +400,66 @@ struct RDPArgumentsTests {
         #expect(!args.contains("/smart-sizing"))
         #expect(!args.contains("/f"))
     }
+
+    @Test("RDP argv builder brackets IPv6 literals in /v: endpoint")
+    func testBuildArgumentsBracketsIPv6() {
+        let args = RDPSession.buildArguments(host: "2001:db8::42", port: 3389)
+        #expect(args.contains("/v:[2001:db8::42]:3389"))
+    }
+
+    @Test("RDPSession disarms prompt scanning on disconnect and re-arms on setPasswordForReconnect")
+    func testPromptScanDisarmsOnDisconnectAndRearmsOnReconnect() {
+        let profile = ConnectionProfile(name: "RDPDisarm", protocolType: .rdp, host: "192.0.2.20", port: 3389)
+        let session = RDPSession(profile: profile, password: "initial-secret")
+        #expect(session.isPromptScanArmed == true)
+
+        session.disconnect()
+        #expect(session.isPromptScanArmed == false)
+
+        session.setPasswordForReconnect("rotated-secret")
+        #expect(session.isPromptScanArmed == true)
+        #expect(session.password == "rotated-secret")
+    }
+
+    @Test("RDPSession still answers a password prompt that arrives after post-spawn grace promotes status to .connected")
+    func testLatePasswordPromptDeliveredAfterPostSpawnGrace() throws {
+        let profile = ConnectionProfile(name: "RDPLatePrompt", protocolType: .rdp, host: "192.0.2.21", port: 3389)
+        let session = RDPSession(profile: profile, password: "late-secret")
+
+        try session.pty.launch(path: "/bin/sh",
+                                args: ["-c", "stty -echo; sleep 3"],
+                                env: [:],
+                                onExit: { _ in },
+                                onExitQueue: .global())
+        defer {
+            session.pty.terminate()
+            session.pty.closeMaster()
+        }
+
+        let echoDeadline = Date().addingTimeInterval(3.0 * ciDeadlineScale)
+        var echoOff = false
+        while Date() < echoDeadline {
+            if session.pty.echoEnabled() == false { echoOff = true; break }
+            usleep(20_000)
+        }
+        #expect(echoOff, "test setup: child must have disabled echo before proceeding")
+
+        // Simulate the 1.5s post-spawn grace window promoting the session to
+        // .connected before xfreerdp finishes XQuartz/TCP/TLS setup and prompts.
+        session.markConnectingForTesting()
+        #expect(session.status == .connecting)
+        session.promoteAfterPostSpawnGraceIfConnecting()
+        #expect(session.status == .connected)
+        #expect(session.isPromptScanArmed == true, "prompt scanning must remain armed after grace promotion")
+        #expect(session.password == "late-secret", "password reference must still be held for a late prompt")
+
+        // Late prompt arrives after promotion to .connected: must still deliver
+        // the password, then disarm scanning and drop the password reference.
+        session.handlePossiblePasswordPrompt(in: Data("Password:".utf8), on: DispatchQueue.global())
+        #expect(session.passwordHandled == true, "must deliver when a prompt arrives after grace promotion")
+        #expect(session.password == nil, "password reference must be dropped once delivered")
+        #expect(session.isPromptScanArmed == false, "prompt scanning must disarm once delivered")
+    }
 }
 
 /// Thread-safe invocation counter for the ISSUE-009 test above.
