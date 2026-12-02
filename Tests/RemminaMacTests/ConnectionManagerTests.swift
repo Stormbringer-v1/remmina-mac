@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Security
 @testable import RemminaMac
 
 @Suite("ConnectionManager Integration Tests")
@@ -284,16 +285,36 @@ struct ConnectionManagerTests {
 
         // Rotate stored password and reconnect: session must receive the updated password.
         credStore.secretsByProfile[profile.id] = "second-pass"
-        manager.reconnectSession(fake)
+        #expect(manager.reconnectSession(fake) == .reconnecting)
+        #expect(manager.reconnectFailureMessage == nil)
         #expect(fake.reconnectPasswords == ["second-pass"])
         #expect(fake.disconnectCalls == 1)
         #expect(fake.connectCalls == 2)
 
-        // Simulate store becoming locked: reconnect must abort without disconnecting/reconnecting.
+        // Simulate store becoming locked: reconnect must abort, return .storeLocked,
+        // and set reconnectFailureMessage without disconnecting/reconnecting.
+        let expectedLockedMessage = "Credential storage (Encrypted file) is locked. Unlock it in Settings → Security, then try again."
         credStore.throwOnSecret = EncryptedStoreError.locked
-        manager.reconnectSession(fake)
+        #expect(manager.reconnectSession(fake) == .storeLocked(expectedLockedMessage))
+        #expect(manager.reconnectFailureMessage == expectedLockedMessage)
         #expect(fake.reconnectPasswords == ["second-pass"])
         #expect(fake.disconnectCalls == 1)
         #expect(fake.connectCalls == 2)
+
+        // Simulate Keychain failure: reconnect must return .keychainFailed and surface localizedDescription.
+        credStore.throwOnSecret = KeychainError.unexpectedStatus(errSecAuthFailed)
+        #expect(manager.reconnectSession(fake) == .keychainFailed(errSecAuthFailed))
+        #expect(manager.reconnectFailureMessage == KeychainError.unexpectedStatus(errSecAuthFailed).localizedDescription)
+        #expect(fake.disconnectCalls == 1)
+        #expect(fake.connectCalls == 2)
+
+        // Unlocking/recovering and reconnecting again must return .reconnecting and clear the message.
+        credStore.throwOnSecret = nil
+        credStore.secretsByProfile[profile.id] = "third-pass"
+        #expect(manager.reconnectSession(fake) == .reconnecting)
+        #expect(manager.reconnectFailureMessage == nil)
+        #expect(fake.reconnectPasswords == ["second-pass", "third-pass"])
+        #expect(fake.disconnectCalls == 2)
+        #expect(fake.connectCalls == 3)
     }
 }

@@ -39,11 +39,12 @@ final class RDPSession: SessionProtocol {
     private let port: Int
     private let username: String
     /// Held until written to the PTY in response to xfreerdp's password prompt
-    /// or until the post-spawn grace window promotes the session to
-    /// `.connected`, then nilled so unused credentials do not remain in memory.
-    /// Lock-guarded for thread-safe clearing and reconnect re-seeding; internal
-    /// visibility is preserved so tests can drive `handlePossiblePasswordPrompt`
-    /// directly.
+    /// (or handed off to Microsoft Remote Desktop / deinitialized), then nilled
+    /// to drop the in-memory reference. Retained across the post-spawn grace
+    /// promotion because `xfreerdp` may prompt only after XQuartz, TCP, and TLS
+    /// finish starting. Lock-guarded for thread-safe clearing and reconnect
+    /// re-seeding; internal visibility is preserved so tests can drive
+    /// `handlePossiblePasswordPrompt` directly.
     private let passwordLock: OSAllocatedUnfairLock<String?>
     var password: String? {
         get { passwordLock.withLock { $0 } }
@@ -71,9 +72,17 @@ final class RDPSession: SessionProtocol {
     /// `detector`.
     var passwordHandled = false
     /// Armed at construction (so unit tests driving `handlePossiblePasswordPrompt`
-    /// directly work without launching `xfreerdp`) and re-armed on each launch,
-    /// then disarmed once the session promotes to `.connected` or tears down.
+    /// directly work without launching `xfreerdp`) and re-armed on each launch
+    /// or reconnect password update, then disarmed once the password is
+    /// delivered or the session tears down. Kept armed across the post-spawn
+    /// `.connected` promotion so a late `xfreerdp` prompt is still answered.
     private let promptScanEnabled = OSAllocatedUnfairLock<Bool>(initialState: true)
+
+    /// Read-only test hook exposing whether PTY password-prompt scanning is
+    /// currently armed.
+    var isPromptScanArmed: Bool {
+        promptScanEnabled.withLock { $0 }
+    }
 
     /// Injectable xfreerdp lookup (ISSUE-006) so tests can force "not found"
     /// without touching the filesystem or spawning a process.
@@ -209,16 +218,31 @@ final class RDPSession: SessionProtocol {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             DispatchQueue.main.async {
-                guard self.status == .connecting else { return }
-                self.cancelConnectionTimeout()
-                self.promptScanEnabled.withLock { $0 = false }
-                self.password = nil
-                self.status = .connected
-                AppLogger.shared.log("RDP: xfreerdp running for \(self.host)")
+                self.promoteAfterPostSpawnGraceIfConnecting()
             }
         }
         connectedWorkItem = work
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + RDPSession.postSpawnGraceSeconds, execute: work)
+    }
+
+    /// Body of the post-spawn grace promotion. Not `private` so tests can
+    /// exercise grace promotion deterministically without spawning `xfreerdp`
+    /// or waiting `postSpawnGraceSeconds`. Does not disarm prompt scanning or
+    /// drop `password`: `xfreerdp` prints its prompt only after XQuartz, TCP,
+    /// and TLS are up, which can exceed the grace window.
+    func promoteAfterPostSpawnGraceIfConnecting() {
+        guard status == .connecting else { return }
+        cancelConnectionTimeout()
+        status = .connected
+        AppLogger.shared.log("RDP: xfreerdp running for \(host)")
+    }
+
+    /// Test hook: transitions a `.disconnected` session to `.connecting` without
+    /// spawning `xfreerdp`, so tests can drive `promoteAfterPostSpawnGraceIfConnecting()`
+    /// against a manually-launched `pty`.
+    func markConnectingForTesting() {
+        guard status == .disconnected else { return }
+        status = .connecting
     }
 
     // MARK: - Cleanup
@@ -537,8 +561,8 @@ final class RDPSession: SessionProtocol {
         guard let url = URL(string: msrdURL) else { return false }
 
         if msrdAvailable(url) {
-            // Handing off to the external app; drop any held password and
-            // report `.disconnected` since status is no longer observable.
+            // Handing off to the external app; drop the in-memory password
+            // reference and report `.disconnected` since status is no longer observable.
             password = nil
             DispatchQueue.main.async { [weak self] in
                 self?.cancelConnectionTimeout()

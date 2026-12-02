@@ -56,10 +56,10 @@ final class VNCSession: SessionProtocol {
 
     private let host: String
     private let port: Int
-    /// Held only until consumed at the start of `performConnection()`, so
-    /// neither a connected session nor a failed handshake retains the secret
-    /// in memory, and a reconnect can safely re-seed a fresh copy without
-    /// racing a dying read thread's teardown.
+    /// Held only until consumed at the start of `performConnection()`, dropping
+    /// the in-memory reference before `messageLoop()` or on handshake failure,
+    /// so a reconnect can safely re-seed a fresh copy without racing a dying
+    /// read thread's teardown.
     private let passwordLock: OSAllocatedUnfairLock<String?>
 
     /// Native socket backing the connection. We use raw BSD sockets

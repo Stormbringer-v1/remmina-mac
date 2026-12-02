@@ -33,6 +33,7 @@ struct MainView: View {
     @State private var profileToDelete: ConnectionProfile?
     @State private var validationError: String?
     @State private var showingValidationError = false
+    @State private var showingReconnectError = false
     @State private var credentialRevision = 0
 
     /// The active credential store. Read directly from `SecuritySettings`
@@ -76,8 +77,19 @@ struct MainView: View {
         .environment(\.credentialStore, credentialStore)
         .onAppear {
             profileStore = ProfileStore(modelContext: modelContext)
+            if connectionManager.reconnectFailureMessage != nil {
+                showingReconnectError = true
+            }
             // Auto-connect profiles marked "Connect on open"
             autoConnectOnOpen()
+        }
+        .onChange(of: connectionManager.reconnectFailureMessage) { _, newValue in
+            showingReconnectError = (newValue != nil)
+        }
+        .onChange(of: showingReconnectError) { _, isPresented in
+            if !isPresented {
+                connectionManager.reconnectFailureMessage = nil
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .newProfile)) { _ in
             showingNewProfile = true
@@ -182,6 +194,14 @@ struct MainView: View {
             Button("OK") {}
         } message: {
             Text(validationError ?? "An unknown error occurred.")
+        }
+        // Reconnect error alert
+        .alert("Reconnect Failed", isPresented: $showingReconnectError) {
+            Button("OK") {
+                connectionManager.reconnectFailureMessage = nil
+            }
+        } message: {
+            Text(connectionManager.reconnectFailureMessage ?? "")
         }
     }
 

@@ -32,9 +32,9 @@ final class SSHSession: SessionProtocol {
     private let username: String
     /// Held only until written to the PTY in response to ssh's password prompt
     /// or until the session promotes to `.connected` (e.g. via SSH key/agent),
-    /// then nilled so unused credentials do not remain in memory. Lock-guarded
-    /// because it is read on the PTY read queue, cleared on the main queue
-    /// after the post-spawn grace window, and re-seeded on reconnect.
+    /// then nilled to drop the in-memory reference. Lock-guarded because it is
+    /// read on the PTY read queue, cleared on the main queue after the
+    /// post-spawn grace window, and re-seeded on reconnect.
     private let passwordLock: OSAllocatedUnfairLock<String?>
     private var password: String? {
         get { passwordLock.withLock { $0 } }
@@ -250,9 +250,9 @@ final class SSHSession: SessionProtocol {
                 guard self.status == .connecting else { return }
                 self.cancelConnectionTimeout()
                 // Authentication is behind us: any later "password:" or
-                // "passphrase:" text is the remote shell's business, and any
-                // unused stored password (e.g. when key/agent auth succeeded)
-                // should no longer remain in memory.
+                // "passphrase:" text is the remote shell's business, and we
+                // drop the in-memory reference to any unused stored password
+                // (e.g. when key/agent auth succeeded).
                 self.promptScanEnabled.withLock { $0 = false }
                 self.password = nil
                 self.status = .connected
